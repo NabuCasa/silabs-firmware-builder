@@ -101,9 +101,12 @@ void qma6100p_read_raw_xyz(sl_i2c_handle_t *i2c, int16_t data[3])
   // Waits with interrupts enabled: the I2C interrupt drives the transfer. A bus fault
   // never calls back, so give up after a timeout and reuse the previous sample.
   read_done = false;
-  sl_i2c_leader_transfer_non_blocking(i2c, QMA6100P_I2C_ADDR, &reg, 1, buf, sizeof(buf), NULL);
-  uint32_t start = sl_sleeptimer_get_tick_count();
-  while (!read_done && sl_sleeptimer_get_tick_count() - start < sl_sleeptimer_ms_to_tick(QMA6100P_READ_TIMEOUT_MS)) {
+
+  // Starting only fails on invalid arguments or configuration, never on bus state
+  if (sl_i2c_leader_transfer_non_blocking(i2c, QMA6100P_I2C_ADDR, &reg, 1, buf, sizeof(buf), NULL) == SL_STATUS_OK) {
+    uint32_t start = sl_sleeptimer_get_tick_count();
+    while (!read_done && sl_sleeptimer_get_tick_count() - start < sl_sleeptimer_ms_to_tick(QMA6100P_READ_TIMEOUT_MS)) {
+    }
   }
 
   raw[0] = (int16_t)((buf[1] << 8) | buf[0]);
