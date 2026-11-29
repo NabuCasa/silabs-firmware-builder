@@ -59,6 +59,10 @@ c_defines:
     type: c_flag
     value: 4096  # Default is 2048
 
+  OPENTHREAD_CONFIG_MLE_MAX_CHILDREN:
+    type: c_flag
+    value: 64  # Default is 10
+
   SL_CLOCK_MANAGER_HFXO_FREQ: 39000000
   SL_CLOCK_MANAGER_HFXO_PRECISION: 10
   SL_CLOCK_MANAGER_HFXO_CTUNE: 108
