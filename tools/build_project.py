@@ -529,6 +529,10 @@ class ResolvedBuild:
     def project_cmake(self) -> pathlib.Path:
         return self.cmake_dir / f"{self.base_project_name}.cmake"
 
+    @property
+    def copied_sdk_dir(self) -> pathlib.Path:
+        return next(self.build_dir.glob(f"{self.sdk_name}_*"))
+
 
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -901,8 +905,6 @@ def apply_sdk_patches(build: ResolvedBuild) -> None:
     if not build.manifest.config.get("sdk_patches"):
         return
 
-    copied_sdk_dir = next(build.build_dir.glob(f"{build.sdk_name}_*"))
-
     for patch_path in build.manifest.config["sdk_patches"]:
         patch_file = build.base_project_path / "sdk_patches" / patch_path
         LOGGER.info("Applying SDK patch: %s", patch_file.name)
@@ -910,12 +912,33 @@ def apply_sdk_patches(build: ResolvedBuild) -> None:
             [
                 "git",
                 "apply",
-                f"--directory={copied_sdk_dir.resolve().relative_to(PROJECTS_ROOT.resolve())}",
+                f"--directory={build.copied_sdk_dir.resolve().relative_to(PROJECTS_ROOT.resolve())}",
                 str(patch_file.resolve()),
             ],
             check=True,
             cwd=PROJECTS_ROOT,
         )
+
+
+def patch_openthread_version(build: ResolvedBuild) -> None:
+    """Set the last component of the copied SDK's OpenThread `PACKAGE_VERSION`."""
+    if "openthread_version_revision" not in build.manifest.config:
+        return
+
+    revision = build.manifest.config["openthread_version_revision"]
+    package_info_h = (
+        build.copied_sdk_dir / "openthread/include/sl_openthread_package_info.h"
+    )
+
+    # Silabs only ever bumps the first three components, the last is always 0
+    text, count = re.subn(
+        r'(#define PACKAGE_VERSION "\d+\.\d+\.\d+\.)0(_GitHub-[0-9a-f]+")',
+        rf"\g<1>{revision}\g<2>",
+        package_info_h.read_text(),
+    )
+    assert count == 1
+    package_info_h.write_text(text)
+    LOGGER.info("Set the OpenThread version revision to %d", revision)
 
 
 def validate_sdk_extensions(
@@ -1245,6 +1268,7 @@ def main() -> None:
 
     run_slc_generate(build, slc=slc, tool_paths=args.tool_paths)
     apply_sdk_patches(build)
+    patch_openthread_version(build)
     validate_sdk_extensions(build, base_project)
     declared_wraps, required_wraps = validate_wrap_declarations(build.base_project_path)
 
@@ -1307,6 +1331,7 @@ def main() -> None:
         build_dir=build.cmake_dir,
         project_root=build.build_dir,
         gsdk_path=build.sdk,
+        copied_sdk_path=build.copied_sdk_dir,
         project_name=build.base_project_name,
         sdk_version=build.sdk_version,
         gbl_metadata=build.manifest.gbl,
