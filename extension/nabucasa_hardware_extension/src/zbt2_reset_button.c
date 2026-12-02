@@ -144,7 +144,9 @@ void zbt2_reset_button_process_action(void)
         reset_timer_task();
     }
 
-    if (blink_timer_expired) {
+    // A button change after the check above is handled first on the next pass, so a
+    // release before the last blink expires cancels the reset
+    if (blink_timer_expired && !button_changed) {
         blink_timer_expired = false;
         blink_task();
     }
