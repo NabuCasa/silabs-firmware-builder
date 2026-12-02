@@ -922,10 +922,10 @@ def apply_sdk_patches(build: ResolvedBuild) -> None:
 
 def patch_openthread_version(build: ResolvedBuild) -> None:
     """Set the last component of the copied SDK's OpenThread `PACKAGE_VERSION`."""
-    if "openthread_version_revision" not in build.manifest.config:
+    if "openthread_revision" not in version_overrides(build.manifest.config):
         return
 
-    revision = build.manifest.config["openthread_version_revision"]
+    revision = version_overrides(build.manifest.config)["openthread_revision"]
     package_info_h = (
         build.copied_sdk_dir / "openthread/include/sl_openthread_package_info.h"
     )
@@ -960,15 +960,35 @@ def validate_sdk_extensions(
             sys.exit(1)
 
 
+def version_overrides(manifest: dict[str, typing.Any]) -> dict[str, int]:
+    """Return the manifest's `version_overrides`, which replace the last version component."""
+    if "version_overrides" not in manifest:
+        return {}
+
+    overrides = manifest["version_overrides"]
+    assert set(overrides) <= {"ezsp_special", "openthread_revision"}
+
+    return overrides
+
+
 def normalize_c_defines(manifest: dict[str, typing.Any]) -> dict[str, dict]:
     """Expand the shorthand form of `c_defines` entries into full dicts."""
     normalized = {}
+
+    # The XNCP applies the EZSP override at compile time, see `ezsp_version.c`
+    if "ezsp_special" in version_overrides(manifest):
+        normalized["XNCP_EZSP_VERSION_PATCH_NUM_OVERRIDE"] = {
+            "type": "config",
+            "value": version_overrides(manifest)["ezsp_special"],
+            "error_on_duplicate": True,
+        }
 
     for define, config in manifest.get("c_defines", {}).items():
         if not isinstance(config, dict):
             config = {"type": "config", "value": config}
 
         config = {"error_on_duplicate": True, **config}
+        assert define not in normalized
 
         if config["type"] not in ("config", "c_flag"):
             raise ValueError(f"Invalid config type: {config['type']}")

@@ -237,7 +237,7 @@ def create_gbl(
         gbl_dynamic.remove("ot_rcp_version")
 
         ot_proj_path = project_root / "config/sl_openthread_generic_config.h"
-        # The copied SDK is what was compiled, including `openthread_version_revision`
+        # The copied SDK is what was compiled, including `version_overrides.openthread_revision`
         ot_sdk_path = next(
             (
                 path
