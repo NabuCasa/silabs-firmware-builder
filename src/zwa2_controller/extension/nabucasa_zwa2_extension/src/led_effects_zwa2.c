@@ -19,6 +19,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "ZW_UserTask.h"
+#include <assert.h>
 #include <math.h>
 
 #ifndef M_PI
@@ -149,7 +150,8 @@ void led_effects_init(void)
     .priority = USERTASK_PRIORITY_BACKGROUND,
     .taskBuffer = &led_task_buffers,
   };
-  ZW_UserTask_CreateTask(&task, NULL);
+  __attribute__((unused)) ReturnCode_t result = ZW_UserTask_CreateTask(&task, NULL);
+  assert(result == Code_Success);
   is_running = true;
 }
 
