@@ -10,6 +10,10 @@ gbl:
   ot_rcp_version: dynamic
   baudrate: 460800
 
+version_overrides:
+  # Last component of the OpenThread version. Reset to 0 when the SDK is bumped.
+  openthread_revision: 1
+
 sdk_patches:
   - disable_gp_rx_filter.patch
   - uart_tx_drop_on_timeout.patch

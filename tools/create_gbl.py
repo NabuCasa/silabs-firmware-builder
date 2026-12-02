@@ -150,6 +150,7 @@ def create_gbl(
     build_dir: pathlib.Path,
     project_root: pathlib.Path,
     gsdk_path: pathlib.Path,
+    copied_sdk_path: pathlib.Path,
     project_name: str,
     sdk_version: str,
     gbl_metadata: dict[str, Any],
@@ -236,17 +237,21 @@ def create_gbl(
         gbl_dynamic.remove("ot_rcp_version")
 
         ot_proj_path = project_root / "config/sl_openthread_generic_config.h"
+        # The copied SDK is what was compiled, including `version_overrides.openthread_revision`
         ot_sdk_path = next(
             (
                 path
                 for path in (
                     # Gecko SDK and Simplicity SDK up to 2025.6.x
                     (
-                        gsdk_path
+                        copied_sdk_path
                         / "protocol/openthread/include/sl_openthread_package_info.h"
                     ),
                     # Simplicity SDK 2025.12.0 and above
-                    (gsdk_path / "openthread/include/sl_openthread_package_info.h"),
+                    (
+                        copied_sdk_path
+                        / "openthread/include/sl_openthread_package_info.h"
+                    ),
                 )
                 if path.exists()
             ),
