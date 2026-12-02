@@ -62,7 +62,6 @@ typedef enum {
 
 /**
  * @brief Initialize QMA6100P accelerometer
- * @param i2c sl_i2c handle to use
  */
 void qma6100p_system_init(void);
 

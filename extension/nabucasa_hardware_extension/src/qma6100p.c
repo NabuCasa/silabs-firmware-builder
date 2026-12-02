@@ -17,7 +17,7 @@
 // sl_i2c's blocking transfers mask interrupts for the whole transfer (~1 ms at 100 kHz).
 // That stalls the radio interrupts and can leave a scheduled transmit with no
 // completion, so reads that happen while the radio runs use the non-blocking transfer.
-// The blocking calls are only used during init, before the radio stack runs.
+// The blocking calls are only used during init, before the main loop runs.
 
 static volatile bool read_done;
 
@@ -99,7 +99,7 @@ void qma6100p_read_raw_xyz(sl_i2c_handle_t *i2c, int16_t data[3])
   int16_t raw[3];
 
   // Waits with interrupts enabled: the I2C interrupt drives the transfer. A bus fault
-  // never calls back, so give up after a timeout and reuse the previous sample.
+  // never calls back, so give up after a timeout and decode whatever is in the buffer.
   read_done = false;
 
   // Starting only fails on invalid arguments or configuration, never on bus state
