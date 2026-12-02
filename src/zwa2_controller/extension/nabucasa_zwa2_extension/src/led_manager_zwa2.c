@@ -20,6 +20,12 @@ static bool manager_initialized = false;
 static void update_led_hardware(void) {
     int top_layer = -1;
     uint32_t current_tick = global_tick_counter;
+    led_layer_state_t top;
+
+    // Higher priority tasks can set a layer while the LED task reads it, so scan and
+    // copy the top layer in a critical section
+    CORE_DECLARE_IRQ_STATE;
+    CORE_ENTER_CRITICAL();
 
     // Check for expirations and find highest active layer
     for (int i = LED_PRIORITY_COUNT - 1; i >= 0; i--) {
@@ -35,15 +41,19 @@ static void update_led_hardware(void) {
         }
     }
 
+    if (top_layer != -1) {
+        top = layers[top_layer];
+    }
+
+    CORE_EXIT_CRITICAL();
 
     if (top_layer == -1) {
         sl_led_turn_off(&sl_led_ws2812.led_common);
         return;
     }
 
-    led_layer_state_t *l = &layers[top_layer];
-    led_pattern_t *p = &l->pattern;
-    uint32_t layer_ticks = current_tick - l->start_tick;
+    led_pattern_t *p = &top.pattern;
+    uint32_t layer_ticks = current_tick - top.start_tick;
     uint32_t ms_elapsed = layer_ticks * LED_EFFECTS_UPDATE_INTERVAL_MS;
 
     switch (p->mode) {
