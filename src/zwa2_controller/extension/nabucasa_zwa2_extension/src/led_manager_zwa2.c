@@ -53,6 +53,8 @@ static void update_led_hardware(void) {
     }
 
     led_pattern_t *p = &top.pattern;
+    // TODO: derive the animation time from `xTaskGetTickCount()`. Loop iterations
+    // stretch when higher priority tasks delay the LED task.
     uint32_t layer_ticks = current_tick - top.start_tick;
     uint32_t ms_elapsed = layer_ticks * LED_EFFECTS_UPDATE_INTERVAL_MS;
 
