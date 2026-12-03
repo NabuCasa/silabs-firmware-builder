@@ -1,4 +1,4 @@
-# 1.4.3
+# 1.5.0
 * Added the Firmware Update Serial API command (0x3E), which uploads firmware updates while the controller keeps running. It needs bootloader 3.2.2 or newer.
 
 # 1.4.2

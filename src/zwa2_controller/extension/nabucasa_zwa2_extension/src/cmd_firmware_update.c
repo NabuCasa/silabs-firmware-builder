@@ -31,7 +31,10 @@
 #include "cmd_handlers.h"
 #include "comm_interface.h"
 #include "AppTimer.h"
+#include "QueueNotifying.h"
 #include "SwTimer.h"
+#include "ZAF_Common_interface.h"
+#include "ZW_application_transport_interface.h"
 #include "zpal_bootloader.h"
 #include "zpal_watchdog.h"
 
@@ -128,6 +131,9 @@ static uint32_t received_length;
 static uint8_t pending_length;
 // `write_buffer` collects chunk bytes into whole flash words. Flash writes need a word-aligned source.
 static uint8_t write_buffer[FW_UPDATE_WRITE_BUFFER_SIZE] __attribute__((aligned(4)));
+// `header_word` holds the file's first word, which contains the GBL header tag. Perform writes it last.
+static uint8_t header_word[4] __attribute__((aligned(4)));
+static bool header_held;
 // `verify_context` holds the bootloader's parser state while it verifies the file. check_contents() reads it afterwards.
 static uint8_t verify_context[BOOTLOADER_STORAGE_VERIFICATION_CONTEXT_SIZE] __attribute__((aligned(4)));
 
@@ -209,19 +215,20 @@ static fw_update_status_t prepare(void)
   slot_length = slot.length;
   received_length = 0;
   pending_length = 0;
+  header_held = false;
   update_state = FW_UPDATE_STATE_WRITING;
   return FW_UPDATE_STATUS_OK;
 }
 
-// Write `length` bytes from `write_buffer` at slot offset `offset`.
+// Write `length` bytes from the word-aligned `data` at slot offset `offset`.
 // The internal flash storage driver rejects writes whose address or length isn't a multiple of 4.
-static bool write_words(uint32_t offset, uint16_t length)
+static bool write_words(uint32_t offset, uint8_t *data, uint16_t length)
 {
   if ((offset % 4 != 0) || (length % 4 != 0)) {
     return false;
   }
 
-  return zpal_bootloader_write_data(offset, write_buffer, length) == ZPAL_STATUS_OK;
+  return zpal_bootloader_write_data(offset, data, length) == ZPAL_STATUS_OK;
 }
 
 // Append one chunk of the file to the slot. Call only in FW_UPDATE_STATE_WRITING.
@@ -252,7 +259,19 @@ static fw_update_status_t write_chunk(uint32_t offset, const uint8_t *data, uint
 
   // Write the whole words and keep the remaining 0 to 3 bytes for the next chunk
   if (aligned > 0) {
-    if (!write_words(flash_offset, aligned)) {
+    uint8_t *words = write_buffer;
+    uint16_t words_length = aligned;
+
+    // Hold back the first word, so the slot holds no valid file until Perform writes it
+    if (flash_offset == 0) {
+      memcpy(header_word, write_buffer, sizeof(header_word));
+      header_held = true;
+      words += sizeof(header_word);
+      words_length -= sizeof(header_word);
+      flash_offset += sizeof(header_word);
+    }
+
+    if (words_length > 0 && !write_words(flash_offset, words, words_length)) {
       update_state = FW_UPDATE_STATE_IDLE;
       return FW_UPDATE_STATUS_FAILED_TO_PREPARE;
     }
@@ -271,11 +290,20 @@ static fw_update_status_t finalize_write(void)
   // The GBL parser stops at the end tag, so it never reads the padding.
   if (pending_length > 0) {
     memset(&write_buffer[pending_length], 0xFF, 4 - pending_length);
-    if (!write_words(received_length - pending_length, 4)) {
+    if (!write_words(received_length - pending_length, write_buffer, 4)) {
       update_state = FW_UPDATE_STATE_IDLE;
       return FW_UPDATE_STATUS_FAILED_TO_PREPARE;
     }
     pending_length = 0;
+  }
+
+  // Write the held-back first word last. Prepare erased its page, so it needs no erase.
+  if (header_held) {
+    if (!write_words(0, header_word, sizeof(header_word))) {
+      update_state = FW_UPDATE_STATE_IDLE;
+      return FW_UPDATE_STATUS_FAILED_TO_PREPARE;
+    }
+    header_held = false;
   }
 
   return FW_UPDATE_STATUS_OK;
@@ -363,18 +391,13 @@ static fw_update_status_t check_contents(uint8_t target)
   }
 }
 
-// Make the file in the slot fail verification, so the bootloader doesn't install it
+// Make the file in the slot fail verification, so the bootloader doesn't install it.
+// Erase the page that holds the start of the file, and try a second time if the erase fails.
 static void invalidate_file(void)
 {
-  // Erase the page that holds the start of the file
-  if (bootloader_eraseRawStorage(slot_address, FLASH_PAGE_SIZE) == BOOTLOADER_OK) {
-    return;
+  if (bootloader_eraseRawStorage(slot_address, FLASH_PAGE_SIZE) != BOOTLOADER_OK) {
+    bootloader_eraseRawStorage(slot_address, FLASH_PAGE_SIZE);
   }
-
-  // Clear the first word instead, which holds the GBL header tag. Writing zeros needs no erase.
-  // If this fails too, the next Prepare erases the slot again.
-  static uint8_t zeros[4] __attribute__((aligned(4))) = { 0 };
-  bootloader_writeRawStorage(slot_address, zeros, sizeof(zeros));
 }
 
 // Check the uploaded file, so the caller can reboot into the bootloader to install it.
@@ -413,7 +436,13 @@ static void reboot_timer_callback(__attribute__((unused)) SSwTimer *timer)
   }
 
   comm_interface_wait_transmit_done();
-  zpal_bootloader_reboot_and_install();
+
+  // Reboot through the protocol like FUNC_ID_AUTO_PROGRAMMING, because it first writes the buffered route cache to NVM
+  const SZwaveCommandPackage command = { .eCommandType = EZWAVECOMMANDTYPE_BOOTLOADER_REBOOT };
+  if (QueueNotifyingSendToBack(ZAF_getZwCommandQueue(), (const uint8_t *)&command, 0) != EQUEUENOTIFYING_STATUS_SUCCESS) {
+    // Reboot directly if the command can't be queued, so the controller doesn't stay in FW_UPDATE_STATE_REBOOTING
+    zpal_bootloader_reboot_and_install();
+  }
 }
 
 // Start waiting for the reboot into the bootloader. Prepare already registered the timer.
