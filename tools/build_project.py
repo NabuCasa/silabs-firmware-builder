@@ -529,6 +529,10 @@ class ResolvedBuild:
     def project_cmake(self) -> pathlib.Path:
         return self.cmake_dir / f"{self.base_project_name}.cmake"
 
+    @property
+    def copied_sdk_dir(self) -> pathlib.Path:
+        return next(self.build_dir.glob(f"{self.sdk_name}_*"))
+
 
 def build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -901,8 +905,6 @@ def apply_sdk_patches(build: ResolvedBuild) -> None:
     if not build.manifest.config.get("sdk_patches"):
         return
 
-    copied_sdk_dir = next(build.build_dir.glob(f"{build.sdk_name}_*"))
-
     for patch_path in build.manifest.config["sdk_patches"]:
         patch_file = build.base_project_path / "sdk_patches" / patch_path
         LOGGER.info("Applying SDK patch: %s", patch_file.name)
@@ -910,12 +912,33 @@ def apply_sdk_patches(build: ResolvedBuild) -> None:
             [
                 "git",
                 "apply",
-                f"--directory={copied_sdk_dir.resolve().relative_to(PROJECTS_ROOT.resolve())}",
+                f"--directory={build.copied_sdk_dir.resolve().relative_to(PROJECTS_ROOT.resolve())}",
                 str(patch_file.resolve()),
             ],
             check=True,
             cwd=PROJECTS_ROOT,
         )
+
+
+def patch_openthread_version(build: ResolvedBuild) -> None:
+    """Set the last component of the copied SDK's OpenThread `PACKAGE_VERSION`."""
+    if "openthread_revision" not in version_overrides(build.manifest.config):
+        return
+
+    revision = version_overrides(build.manifest.config)["openthread_revision"]
+    package_info_h = (
+        build.copied_sdk_dir / "openthread/include/sl_openthread_package_info.h"
+    )
+
+    # Silabs only ever bumps the first three components, the last is always 0
+    text, count = re.subn(
+        r'(#define PACKAGE_VERSION "\d+\.\d+\.\d+\.)0(_GitHub-[0-9a-f]+")',
+        rf"\g<1>{revision}\g<2>",
+        package_info_h.read_text(),
+    )
+    assert count == 1
+    package_info_h.write_text(text)
+    LOGGER.info("Set the OpenThread version revision to %d", revision)
 
 
 def validate_sdk_extensions(
@@ -937,15 +960,35 @@ def validate_sdk_extensions(
             sys.exit(1)
 
 
+def version_overrides(manifest: dict[str, typing.Any]) -> dict[str, int]:
+    """Return the manifest's `version_overrides`, which replace the last version component."""
+    if "version_overrides" not in manifest:
+        return {}
+
+    overrides = manifest["version_overrides"]
+    assert set(overrides) <= {"ezsp_special", "openthread_revision"}
+
+    return overrides
+
+
 def normalize_c_defines(manifest: dict[str, typing.Any]) -> dict[str, dict]:
     """Expand the shorthand form of `c_defines` entries into full dicts."""
     normalized = {}
+
+    # The XNCP applies the EZSP override at compile time, see `ezsp_version.c`
+    if "ezsp_special" in version_overrides(manifest):
+        normalized["XNCP_EZSP_VERSION_PATCH_NUM_OVERRIDE"] = {
+            "type": "config",
+            "value": version_overrides(manifest)["ezsp_special"],
+            "error_on_duplicate": True,
+        }
 
     for define, config in manifest.get("c_defines", {}).items():
         if not isinstance(config, dict):
             config = {"type": "config", "value": config}
 
         config = {"error_on_duplicate": True, **config}
+        assert define not in normalized
 
         if config["type"] not in ("config", "c_flag"):
             raise ValueError(f"Invalid config type: {config['type']}")
@@ -1008,7 +1051,8 @@ def patch_config_headers(
                             c["name"] == define for c in base_project.get("define", [])
                         )
                         new_config_h_lines[index - 1] = "#if 1"
-                    elif "#warning" in prev_line:
+                    # Some SDK configs ship the warning already commented out
+                    elif prev_line.startswith("#warning"):
                         assert re.match(r'#warning ".*? not configured"', prev_line)
                         new_config_h_lines[index - 1] = f"//{prev_line}"
 
@@ -1244,6 +1288,7 @@ def main() -> None:
 
     run_slc_generate(build, slc=slc, tool_paths=args.tool_paths)
     apply_sdk_patches(build)
+    patch_openthread_version(build)
     validate_sdk_extensions(build, base_project)
     declared_wraps, required_wraps = validate_wrap_declarations(build.base_project_path)
 
@@ -1306,6 +1351,7 @@ def main() -> None:
         build_dir=build.cmake_dir,
         project_root=build.build_dir,
         gsdk_path=build.sdk,
+        copied_sdk_path=build.copied_sdk_dir,
         project_name=build.base_project_name,
         sdk_version=build.sdk_version,
         gbl_metadata=build.manifest.gbl,

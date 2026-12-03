@@ -1,3 +1,9 @@
+# SL-OPENTHREAD/3.1.1.1_GitHub-fb274efe6
+Increased the maximum number of Thread child devices and reduced radio interruptions on ZBT-2.
+
+- Increased the maximum number of Thread child devices from 10 to 64.
+- LED updates, tilt sensor reads, and the reset button are now handled outside of interrupts, so they no longer delay radio events (ZBT-2).
+
 # SL-OPENTHREAD/3.1.1.0_GitHub-fb274efe6
 Built with OpenThread 3.1.0 from Simplicity SDK 2026.6.1, adding automatic recovery from firmware stalls and fixing serial link lockups.
 

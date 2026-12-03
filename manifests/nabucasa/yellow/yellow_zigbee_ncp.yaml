@@ -10,6 +10,10 @@ gbl:
   ezsp_version: dynamic
   baudrate: 115200
 
+version_overrides:
+  # Last component of the EZSP version. Reset to 0 when the SDK is bumped.
+  ezsp_special: 2
+
 sdk_extension:
   - id: xncp
     vendor: nabucasa
@@ -39,8 +43,6 @@ configuration:
   SL_CLOCK_MANAGER_PCLK_DIVIDER: SL_CLOCK_MANAGER_PCLK_DIV_MIN
 
 c_defines:
-  XNCP_EZSP_VERSION_PATCH_NUM_OVERRIDE: 1
-
   # SDK bug: the PCLK divider is set to 1 for the MGM210, it is set to 2 everywhere else
   SL_CLOCK_MANAGER_PCLK_DIVIDER: SL_CLOCK_MANAGER_PCLK_DIV_MIN
 

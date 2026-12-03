@@ -1,3 +1,11 @@
+# 9.1.1.2
+Fixes for pairing through routers, sending to battery-powered devices during joins, and a rare reset with manual source routing.
+
+- Fixed sending a message to a battery-powered device occasionally overwriting internal state the coordinator needs while another device is joining. Messages to battery-powered devices are now also retried more reliably.
+- Fixed devices joining through a router sometimes failing to pair. When the router reported the new device twice, the coordinator started a dynamic link key negotiation instead of the standard join.
+- Fixed a possible reset when a device requested the coordinator's neighbor or routing table while a manual source route to that device was installed.
+- LED updates, tilt sensor reads and the reset button are now handled outside of interrupts, so they no longer delay radio events (ZBT-2).
+
 # 9.1.1.1
 Fix Zigbee 4.0 routers failing to join directly through the coordinator.
 
