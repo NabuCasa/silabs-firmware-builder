@@ -1,7 +1,6 @@
 #include "led_manager_zwa2.h"
 #include "led_effects_config_zwa2.h"
 #include "ws2812.h"
-#include "sl_sleeptimer.h"
 #include "sl_led.h"
 #include "em_core.h"
 #include <string.h>
@@ -15,14 +14,18 @@ typedef struct {
 } led_layer_state_t;
 
 static led_layer_state_t layers[LED_PRIORITY_COUNT];
-static sl_sleeptimer_timer_handle_t led_timer;
 static volatile uint32_t global_tick_counter = 0;
-static volatile bool update_needed = false;
 static bool manager_initialized = false;
 
 static void update_led_hardware(void) {
     int top_layer = -1;
     uint32_t current_tick = global_tick_counter;
+    led_layer_state_t top;
+
+    // Higher priority tasks can set a layer while the LED task reads it, so scan and
+    // copy the top layer in a critical section
+    CORE_DECLARE_IRQ_STATE;
+    CORE_ENTER_CRITICAL();
 
     // Check for expirations and find highest active layer
     for (int i = LED_PRIORITY_COUNT - 1; i >= 0; i--) {
@@ -38,15 +41,21 @@ static void update_led_hardware(void) {
         }
     }
 
+    if (top_layer != -1) {
+        top = layers[top_layer];
+    }
+
+    CORE_EXIT_CRITICAL();
 
     if (top_layer == -1) {
         sl_led_turn_off(&sl_led_ws2812.led_common);
         return;
     }
 
-    led_layer_state_t *l = &layers[top_layer];
-    led_pattern_t *p = &l->pattern;
-    uint32_t layer_ticks = current_tick - l->start_tick;
+    led_pattern_t *p = &top.pattern;
+    // TODO: derive the animation time from `xTaskGetTickCount()`. Loop iterations
+    // stretch when higher priority tasks delay the LED task.
+    uint32_t layer_ticks = current_tick - top.start_tick;
     uint32_t ms_elapsed = layer_ticks * LED_EFFECTS_UPDATE_INTERVAL_MS;
 
     switch (p->mode) {
@@ -98,33 +107,17 @@ static void update_led_hardware(void) {
     }
 }
 
-static void led_timer_callback(sl_sleeptimer_timer_handle_t *handle, void *data) {
-    (void)handle;
-    (void)data;
-    global_tick_counter++;
-    update_led_hardware();
-    ws2812_led_driver_refresh();
-}
-
 void led_manager_init(void) {
     if (manager_initialized) return;
 
     memset(layers, 0, sizeof(layers));
-    
-    sl_sleeptimer_start_periodic_timer_ms(&led_timer,
-                                          LED_EFFECTS_UPDATE_INTERVAL_MS,
-                                          led_timer_callback,
-                                          NULL,
-                                          0,
-                                          0);
     manager_initialized = true;
 }
 
-void led_manager_process_action(void) {
-    if (update_needed) {
-        update_needed = false;
-        update_led_hardware();
-    }
+void led_manager_tick(void) {
+    global_tick_counter++;
+    update_led_hardware();
+    ws2812_led_driver_refresh();
 }
 
 void led_manager_set_pattern(led_priority_t priority, const led_pattern_t *pattern) {

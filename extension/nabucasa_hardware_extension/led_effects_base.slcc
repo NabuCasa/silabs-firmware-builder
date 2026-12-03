@@ -23,10 +23,15 @@ requires:
   - name: ws2812_driver
   - name: qma6100p_driver
   - name: sleeptimer
-  - name: i2cspm
+  - name: i2c
 template_contribution:
   - name: event_handler
     value:
       event: service_process_action
       include: led_manager.h
       handler: led_manager_process_action
+  - name: event_handler
+    value:
+      event: service_process_action
+      include: led_effects.h
+      handler: led_effects_process_action

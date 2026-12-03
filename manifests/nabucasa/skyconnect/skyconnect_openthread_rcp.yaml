@@ -10,6 +10,10 @@ gbl:
   ot_rcp_version: dynamic
   baudrate: 460800
 
+version_overrides:
+  # Last component of the OpenThread version. Reset to 0 when the SDK is bumped.
+  openthread_revision: 1
+
 sdk_patches:
   - disable_gp_rx_filter.patch
   - uart_tx_drop_on_timeout.patch
@@ -31,6 +35,10 @@ c_defines:
   OPENTHREAD_CONFIG_NCP_TX_BUFFER_SIZE:
     type: c_flag
     value: 4096  # Default is 2048
+
+  OPENTHREAD_CONFIG_MLE_MAX_CHILDREN:
+    type: c_flag
+    value: 64  # Default is 10
 
   SL_IOSTREAM_USART_VCOM_PERIPHERAL: USART0
   SL_IOSTREAM_USART_VCOM_PERIPHERAL_NO: 0

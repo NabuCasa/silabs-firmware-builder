@@ -10,6 +10,10 @@ gbl:
   ezsp_version: dynamic
   baudrate: 115200
 
+version_overrides:
+  # Last component of the EZSP version. Reset to 0 when the SDK is bumped.
+  ezsp_special: 2
+
 sdk_extension:
   - id: xncp
     vendor: nabucasa
@@ -27,8 +31,6 @@ add_components:
   package: xncp_common
 
 c_defines:
-  XNCP_EZSP_VERSION_PATCH_NUM_OVERRIDE: 1
-
   XNCP_MFG_MANUF_NAME: '"Nabu Casa"'
   XNCP_MFG_BOARD_NAME: '"Home Assistant Connect ZBT-1"'
   XNCP_BUILD_STRING: template:"{now:%Y%m%d%H%M%S}"

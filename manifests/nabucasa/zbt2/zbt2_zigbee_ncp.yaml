@@ -10,6 +10,10 @@ gbl:
   ezsp_version: dynamic
   baudrate: 460800
 
+version_overrides:
+  # Last component of the EZSP version. Reset to 0 when the SDK is bumped.
+  ezsp_special: 2
+
 sdk_extension:
   - id: nabucasa_hardware
     vendor: nabucasa
@@ -30,8 +34,7 @@ sdk_extension:
 add_components:
 - id: spidrv_eusart
   instance: [ws2812]
-- id: emlib_i2c
-- id: i2cspm
+- id: i2c
   instance: [inst]
 - id: simple_button
   instance: [pin_hole_button]
@@ -62,8 +65,6 @@ configuration:
   SL_SPIDRV_EUSART_WS2812_CS_CONTROL: spidrvCsControlApplication
 
 c_defines:
-  XNCP_EZSP_VERSION_PATCH_NUM_OVERRIDE: 1
-
   XNCP_MFG_MANUF_NAME: '"Nabu Casa"'
   XNCP_MFG_BOARD_NAME: '"Home Assistant Connect ZBT-2"'
   XNCP_BUILD_STRING: template:"{now:%Y%m%d%H%M%S}"
@@ -138,11 +139,12 @@ c_defines:
   WS2812_NUM_LEDS: 4
 
   # I2C
-  SL_I2CSPM_INST_PERIPHERAL: I2C0
-  SL_I2CSPM_INST_SCL_PORT: SL_GPIO_PORT_C
-  SL_I2CSPM_INST_SCL_PIN: 6
-  SL_I2CSPM_INST_SDA_PORT: SL_GPIO_PORT_C
-  SL_I2CSPM_INST_SDA_PIN: 7
+  SL_I2C_INST_PERIPHERAL: I2C0
+  SL_I2C_INST_PERIPHERAL_NO: 0
+  SL_I2C_INST_SCL_PORT: SL_GPIO_PORT_C
+  SL_I2C_INST_SCL_PIN: 6
+  SL_I2C_INST_SDA_PORT: SL_GPIO_PORT_C
+  SL_I2C_INST_SDA_PIN: 7
 
   # Pinhole button
   SL_SIMPLE_BUTTON_PIN_HOLE_BUTTON_PORT: SL_GPIO_PORT_C
