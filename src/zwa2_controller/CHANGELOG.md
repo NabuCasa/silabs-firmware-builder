@@ -1,5 +1,6 @@
 # 1.5.0
 * Added the Firmware Update Serial API command (0x3E), which uploads firmware updates while the controller keeps running. It needs bootloader 3.2.2 or newer.
+* Fixed retransmitted responses to the proprietary Nabu Casa commands, which could carry the wrong bytes when the host missed the first response.
 
 # 1.4.2
 * Prevent a full NVM restore from erasing the flash page after the NVM which contains the bootloader keys.
