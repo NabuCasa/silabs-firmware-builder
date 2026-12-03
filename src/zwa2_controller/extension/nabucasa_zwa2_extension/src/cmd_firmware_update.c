@@ -146,17 +146,22 @@ static void reboot_timer_callback(SSwTimer *timer);
 #define FW_UPDATE_RESPONSE_REJECTED 0x00
 #define FW_UPDATE_RESPONSE_ACCEPTED 0x01
 
+// `response` must outlive the handler, because Respond() keeps only a pointer to it for retransmissions
+static uint8_t response[2];
+
 // Respond that the request was rejected, without a callback
 static void reject(uint8_t sub_command)
 {
-  const uint8_t response[] = { sub_command, FW_UPDATE_RESPONSE_REJECTED };
+  response[0] = sub_command;
+  response[1] = FW_UPDATE_RESPONSE_REJECTED;
   Respond(FUNC_ID_FIRMWARE_UPDATE, response, sizeof(response));
 }
 
 // Respond that the request was accepted. Call before handling the request.
 static void accept(uint8_t sub_command)
 {
-  const uint8_t response[] = { sub_command, FW_UPDATE_RESPONSE_ACCEPTED };
+  response[0] = sub_command;
+  response[1] = FW_UPDATE_RESPONSE_ACCEPTED;
   Respond(FUNC_ID_FIRMWARE_UPDATE, response, sizeof(response));
 }
 
