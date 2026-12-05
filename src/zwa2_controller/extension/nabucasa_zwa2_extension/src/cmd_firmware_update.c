@@ -14,7 +14,8 @@
  *
  * The response is the generic Response Status field: 0x01 accepts the request
  * and 0x00 rejects it. Frames that can't be parsed, Write and Perform without a
- * successful Prepare, and requests while the reboot is pending are rejected.
+ * successful Prepare, requests while the reboot is pending, and requests whose
+ * callback doesn't fit into the full callback queue are rejected.
  * An accepted request reports its result in the callback, as a value from the
  * firmware update status table. Rejected requests and session ID 0 get no callback.
  */
@@ -37,6 +38,11 @@
 #include "ZW_application_transport_interface.h"
 #include "zpal_bootloader.h"
 #include "zpal_watchdog.h"
+#include "cmd_firmware_update.h"
+
+// Defined in app.c
+bool IsSerialTransmitPending(void);
+bool IsCallbackQueueFull(void);
 
 #ifndef FUNC_ID_FIRMWARE_UPDATE
 #define FUNC_ID_FIRMWARE_UPDATE 0x3E
@@ -76,11 +82,11 @@ _Static_assert(offsetof(staged_image_properties_t, application) == 8, "ImageProp
 _Static_assert(offsetof(staged_image_properties_t, bootloaderUpgradeSize) == 36, "ImageProperties_t layout");
 _Static_assert(sizeof(staged_image_properties_t) <= BOOTLOADER_STORAGE_VERIFICATION_CONTEXT_SIZE, "context size");
 
-// The reboot timer checks this often whether the Perform callback has left the queue
+// The reboot timer checks this often whether the host has ACKed the Perform response and callback
 #define FW_UPDATE_REBOOT_POLL_MS 10
-// The reboot happens after this long even if the callback is still queued.
-// The callback and its MAX_SERIAL_RETRY retransmissions take up to 6 s at the 1.5 s ACK timeout.
-#define FW_UPDATE_REBOOT_MAX_WAIT_MS 10000
+// The reboot happens after this long even if the host hasn't ACKed them.
+// The response and the callback each take up to 6 s with MAX_SERIAL_RETRY retransmissions at the 1.5 s ACK timeout.
+#define FW_UPDATE_REBOOT_MAX_WAIT_MS 15000
 
 typedef enum
 {
@@ -117,7 +123,7 @@ typedef enum
   FW_UPDATE_STATE_IDLE,
   // Prepare erased the slot. Write and Perform are allowed. A failed Perform invalidates the file and returns to IDLE.
   FW_UPDATE_STATE_WRITING,
-  // A successful Perform waits for the host to receive its callback, then reboots into the bootloader.
+  // A successful Perform waits for the host to receive its response and callback, then reboots into the bootloader.
   // Every request is rejected meanwhile.
   FW_UPDATE_STATE_REBOOTING,
 } fw_update_state_t;
@@ -137,7 +143,7 @@ static bool header_held;
 // `verify_context` holds the bootloader's parser state while it verifies the file. check_contents() reads it afterwards.
 static uint8_t verify_context[BOOTLOADER_STORAGE_VERIFICATION_CONTEXT_SIZE] __attribute__((aligned(4)));
 
-// The reboot timer delays the reboot after a successful Perform until the host has its callback
+// The reboot timer delays the reboot after a successful Perform until the host has its response and callback
 static SSwTimer reboot_timer;
 static bool reboot_timer_registered = false;
 static uint32_t reboot_wait_ms;
@@ -169,13 +175,16 @@ static void report(uint8_t session_id, fw_update_status_t status)
   }
 }
 
-// Get the storage slot ready to receive a new file
-static fw_update_status_t prepare(void)
+// Return whether the callback for `session_id` fits into the callback queue. Session ID 0 gets no callback.
+static bool callback_fits(uint8_t session_id)
 {
-  update_state = FW_UPDATE_STATE_IDLE;
+  return (session_id == 0) || !IsCallbackQueueFull();
+}
 
-  // Figure out if the bootloader has a storage slot.
-  // The storage functions must not be called before the capability check, because older bootloaders lack them.
+// Get the address and length of the bootloader's storage slot
+static fw_update_status_t find_slot(BootloaderStorageSlot_t *slot)
+{
+  // The storage functions must not be called before the capability check, because older bootloaders lack them
   BootloaderInformation_t info = { 0 };
   bootloader_getInfo(&info);
   if ((info.capabilities & BOOTLOADER_CAPABILITY_STORAGE) == 0) {
@@ -186,9 +195,21 @@ static fw_update_status_t prepare(void)
     return FW_UPDATE_STATUS_FAILED_TO_PREPARE;
   }
 
-  BootloaderStorageSlot_t slot = { 0 };
-  if (bootloader_getStorageSlotInfo(FW_UPDATE_SLOT_ID, &slot) != BOOTLOADER_OK || slot.length == 0) {
+  if (bootloader_getStorageSlotInfo(FW_UPDATE_SLOT_ID, slot) != BOOTLOADER_OK || slot->length == 0) {
     return FW_UPDATE_STATUS_FIRMWARE_UPDATE_NOT_SUPPORTED;
+  }
+  return FW_UPDATE_STATUS_OK;
+}
+
+// Get the storage slot ready to receive a new file
+static fw_update_status_t prepare(void)
+{
+  update_state = FW_UPDATE_STATE_IDLE;
+
+  BootloaderStorageSlot_t slot = { 0 };
+  fw_update_status_t status = find_slot(&slot);
+  if (status != FW_UPDATE_STATUS_OK) {
+    return status;
   }
 
   // The slot length must be a multiple of 4, so finalize_write() can pad the last word without passing the slot end
@@ -400,6 +421,25 @@ static void invalidate_file(void)
   }
 }
 
+void firmware_update_init(void)
+{
+  BootloaderStorageSlot_t slot = { 0 };
+  if (find_slot(&slot) != FW_UPDATE_STATUS_OK) {
+    return;
+  }
+
+  // Only Perform writes the file's first word, and the bootloader erases it after installing the file.
+  // A first word that isn't erased therefore belongs to a file whose checks didn't finish.
+  uint32_t first_word = 0xFFFFFFFFU;
+  if (bootloader_readRawStorage(slot.address, (uint8_t *)&first_word, sizeof(first_word)) != BOOTLOADER_OK) {
+    return;
+  }
+  if (first_word != 0xFFFFFFFFU) {
+    slot_address = slot.address;
+    invalidate_file();
+  }
+}
+
 // Check the uploaded file, so the caller can reboot into the bootloader to install it.
 // Call only in FW_UPDATE_STATE_WRITING.
 static fw_update_status_t perform(uint8_t target)
@@ -424,12 +464,12 @@ static fw_update_status_t perform(uint8_t target)
   return status;
 }
 
-// Reboot into the bootloader once the Perform callback has left the queue, or after FW_UPDATE_REBOOT_MAX_WAIT_MS
+// Reboot into the bootloader once the host has ACKed the Perform response and callback, or after FW_UPDATE_REBOOT_MAX_WAIT_MS
 static void reboot_timer_callback(__attribute__((unused)) SSwTimer *timer)
 {
-  // Check again later while the callback is still queued.
-  // It leaves the queue once the host ACKed it or all retransmissions failed.
-  if ((GetCallbackCnt() > 0) && (reboot_wait_ms < FW_UPDATE_REBOOT_MAX_WAIT_MS)) {
+  // Check again later while a frame still waits for its ACK.
+  // A frame stops waiting once the host ACKed it or all retransmissions failed.
+  if (IsSerialTransmitPending() && (reboot_wait_ms < FW_UPDATE_REBOOT_MAX_WAIT_MS)) {
     reboot_wait_ms += FW_UPDATE_REBOOT_POLL_MS;
     TimerStart(&reboot_timer, FW_UPDATE_REBOOT_POLL_MS);
     return;
@@ -474,11 +514,12 @@ ZW_ADD_CMD(FUNC_ID_FIRMWARE_UPDATE)
   }
 
   // Parse the frame for each sub-command. Frames with the wrong length or state are rejected below.
+  // So are requests whose callback doesn't fit into the callback queue, because an accepted request must report its result.
   // A valid frame gets its response right away and the result in the callback once it is handled.
   switch (sub_command) {
     case FW_UPDATE_CMD_PREPARE:
     {
-      if (length != 2) {
+      if (length != 2 || !callback_fits(payload[1])) {
         break;
       }
       accept(sub_command);
@@ -504,6 +545,9 @@ ZW_ADD_CMD(FUNC_ID_FIRMWARE_UPDATE)
       }
 
       const uint8_t session_id = payload[FW_UPDATE_WRITE_HEADER_LEN + data_length];
+      if (!callback_fits(session_id)) {
+        break;
+      }
       accept(sub_command);
       const fw_update_status_t status = write_chunk(offset, &payload[FW_UPDATE_WRITE_HEADER_LEN], data_length);
       report(session_id, status);
@@ -517,7 +561,7 @@ ZW_ADD_CMD(FUNC_ID_FIRMWARE_UPDATE)
       }
 
       // Perform needs a successful Prepare first
-      if (update_state != FW_UPDATE_STATE_WRITING) {
+      if (update_state != FW_UPDATE_STATE_WRITING || !callback_fits(payload[2])) {
         break;
       }
 
@@ -532,7 +576,7 @@ ZW_ADD_CMD(FUNC_ID_FIRMWARE_UPDATE)
 
     default:
       // Every defined sub-command ends with the session ID, so unknown ones are assumed to as well
-      if (length >= 2) {
+      if (length >= 2 && callback_fits(payload[length - 1])) {
         accept(sub_command);
         report(payload[length - 1], FW_UPDATE_STATUS_NOT_SUPPORTED);
         return;

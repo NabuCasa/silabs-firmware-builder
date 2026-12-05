@@ -48,6 +48,7 @@
 #include "led_effects_zwa2.h"
 #include "led_manager_zwa2.h"
 #include "cmds_proprietary.h"
+#include "cmd_firmware_update.h"
 #include <ZAF_nvm_app.h>
 
 #if (!defined(SL_CATALOG_SILICON_LABS_ZWAVE_APPLICATION_PRESENT) && !defined(UNIT_TEST))
@@ -739,11 +740,18 @@ zaf_event_distributor_app_serial_timeout(void)
   SerialAPIStateHandler();
 }
 
-// app.h declares this, but the SDK app doesn't define it
-uint8_t
-GetCallbackCnt(void)
+// Return whether a response or a callback still waits for the host's ACK
+bool
+IsSerialTransmitPending(void)
 {
-  return callbackQueue.requestCnt;
+  return (state == stateTxSerial) || (callbackQueue.requestCnt > 0);
+}
+
+// Return whether Request() would refuse another callback
+bool
+IsCallbackQueueFull(void)
+{
+  return callbackQueue.requestCnt >= MAX_CALLBACK_QUEUE;
 }
 
 void
@@ -957,6 +965,8 @@ ApplicationInit(
 
   ZPAL_LOG_INFO(ZPAL_LOG_APP, "ApplicationInit eResetReason = %d\n", eResetReason);
   ZAF_PrintAppInfo();
+
+  firmware_update_init();
 
   /* Initialize LED effects system (starts tilt monitoring) */
   led_effects_init();

@@ -6,6 +6,10 @@ category: Z-Wave|Serial API
 quality: production
 source:
   - path: src/cmd_firmware_update.c
+include:
+  - path: inc
+    file_list:
+    - path: cmd_firmware_update.h
 provides:
   - name: cmd_firmware_update_zwa2
 requires:
