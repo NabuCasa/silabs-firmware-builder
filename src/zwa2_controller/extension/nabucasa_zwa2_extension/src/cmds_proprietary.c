@@ -94,7 +94,8 @@ ZW_ADD_CMD(FUNC_ID_NABU_CASA)
 {
   uint8_t inputLength = frame->len;
   const uint8_t *pInputBuffer = frame->payload;
-  uint8_t response[BUF_SIZE_TX];
+  // `response` must outlive the handler, because Respond() keeps only a pointer to it for retransmissions
+  static uint8_t response[BUF_SIZE_TX];
   uint8_t i = 0;
   uint8_t cmdRes;
 
