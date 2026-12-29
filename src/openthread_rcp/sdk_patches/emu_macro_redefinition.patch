@@ -1,0 +1,12 @@
+diff --git a/thread/src/legacy_hal/diagnostic.c b/thread/src/legacy_hal/diagnostic.c
+--- a/thread/src/legacy_hal/diagnostic.c
++++ b/thread/src/legacy_hal/diagnostic.c
+@@ -35,6 +35,8 @@
+ 
+ #if defined(SL_CATALOG_HAL_EMU_PRESENT)
+ #include "sl_hal_emu.h"
++// `em_emu.h` defines this macro again when `btl_interface.h` includes it
++#undef EMU_DCDCINIT_DEFAULT
+ #elif defined(SL_CATALOG_EMLIB_RMU_PRESENT)
+ #include "em_rmu.h"
+ #define sl_hal_emu_get_reset_cause   RMU_ResetCauseGet

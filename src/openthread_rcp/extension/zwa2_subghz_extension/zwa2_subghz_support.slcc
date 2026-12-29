@@ -1,0 +1,12 @@
+id: zwa2_subghz_support
+label: ZWA-2 Sub-GHz Thread support
+package: custom
+description: >
+  Declares the capabilities that the Sub-GHz Thread components require. The SDK
+  sets them for the pin-compatible EFR32FG23 and for Silicon Labs' own boards.
+category: Platform|Board
+quality: experimental
+provides:
+  - name: zwa2_subghz_support
+  - name: device_supports_thread
+  - name: hardware_board_supports_rf_band_868
