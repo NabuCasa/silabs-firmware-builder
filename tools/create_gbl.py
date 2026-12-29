@@ -252,6 +252,8 @@ def create_gbl(
                         copied_sdk_path
                         / "openthread/include/sl_openthread_package_info.h"
                     ),
+                    # Simplicity SDK 2026.12.0 and above
+                    (copied_sdk_path / "thread/include/sl_openthread_package_info.h"),
                 )
                 if path.exists()
             ),
