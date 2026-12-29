@@ -1,0 +1,241 @@
+diff --git a/thread/platform-abstraction/efr32/radio_interface.h b/thread/platform-abstraction/efr32/radio_interface.h
+--- a/thread/platform-abstraction/efr32/radio_interface.h
++++ b/thread/platform-abstraction/efr32/radio_interface.h
+@@ -47,7 +47,21 @@
+ #include "sl_rail_types.h"
+ 
+ // PHY layer constants
+-#define PHY_HEADER_SIZE 1
++#define PHY_HEADER_SIZE 2
++
++// First PHR byte: 2-byte FCS, whitened payload, upper length bits 0
++#define PHR_FCS16_WHITENED 0x18U
++
++// FCF, DSN and FCS
++#define IMMEDIATE_ACK_LENGTH 5U
++
++// The PHR is sent MSB first, so the FIFO holds the length bit-reversed
++#define PHR_LENGTH_BYTE(aLength) ((uint8_t)(__RBIT(aLength) >> 24))
++
++// Addresses for the software filter in radio.cpp
++extern uint16_t gFilterPanId;
++extern uint16_t gFilterShortAddress;
++extern uint8_t  gFilterExtAddress[8];
+ #define SHR_SIZE 5 // 4-byte preamble + 1-byte SFD (802.15.4 OQPSK)
+ 
+ // 915 MHz OQPSK-DSSS 800 kcps / 100 kbps (1-byte PHR, not GB868/R23 2-byte PHR).
+diff --git a/thread/platform-abstraction/efr32/radio_interface.cpp b/thread/platform-abstraction/efr32/radio_interface.cpp
+--- a/thread/platform-abstraction/efr32/radio_interface.cpp
++++ b/thread/platform-abstraction/efr32/radio_interface.cpp
+@@ -32,6 +32,7 @@
+  *   and hardware abstraction used across multiple radio modules (radio.cpp, radio_energy_scan.cpp, etc.).
+  */
+ 
++#include <string.h>
+ #include "radio_interface.h"
+ 
+ #include <openthread-core-config.h>
+@@ -107,6 +108,10 @@
+ static efr32BandConfig   sBandConfig;
+ static int8_t            sCcaThresholdDbm = CCA_THRESHOLD_DEFAULT;
+ 
++uint16_t gFilterPanId        = 0xFFFFU;
++uint16_t gFilterShortAddress = 0xFFFEU;
++uint8_t  gFilterExtAddress[8];
++
+ const sl_rail_ieee802154_config_t sRailIeee802154Config = {
+     .p_addresses = nullptr,
+     .ack_config =
+@@ -390,6 +395,27 @@
+     return config;
+ }
+ 
++// RAIL's IEEE 802.15.4 acceleration aborts every frame with a 2-byte PHR on the xG23.
++// Use the generic auto-ACK with the software filter in radio.cpp.
++static void sli_ot_radio_interface_disable_ieee802154_acceleration()
++{
++    sl_rail_status_t          status;
++    sl_rail_auto_ack_config_t ackConfig   = sRailIeee802154Config.ack_config;
++    sl_rail_state_timing_t    stateTiming = sRailIeee802154Config.timings;
++
++    status = sl_rail_ieee802154_deinit(gRailHandle);
++    OT_ASSERT(status == SL_RAIL_STATUS_NO_ERROR);
++
++    ackConfig.ack_timeout_us = 3500;
++    status                   = sl_rail_config_auto_ack(gRailHandle, &ackConfig);
++    OT_ASSERT(status == SL_RAIL_STATUS_NO_ERROR);
++
++    stateTiming.rx_to_tx = 1000;
++    stateTiming.tx_to_rx = IEEE802154_SUBGHZ_TX_TO_RX_US;
++    status               = sl_rail_set_state_timing(gRailHandle, &stateTiming);
++    OT_ASSERT(status == SL_RAIL_STATUS_NO_ERROR);
++}
++
+ void sli_ot_radio_interface_load_rail_config(efr32BandConfig *aBandConfig, int8_t aTxPower)
+ {
+     sl_rail_status_t     status;
+@@ -408,6 +434,7 @@
+ 
+ #if RADIO_CONFIG_SUBGHZ_SUPPORT
+         sli_ot_radio_interface_configure_ieee802154_phy_timings();
++        sli_ot_radio_interface_disable_ieee802154_acceleration();
+ #endif
+ 
+         pa_mode = SL_RAIL_TX_PA_MODE_SUB_GHZ;
+@@ -490,7 +517,8 @@
+ 
+ sl_rail_status_t sli_ot_radio_interface_rail_config_cca_mode(uint8_t aCcaMode)
+ {
+-    return sl_rail_ieee802154_config_cca_mode(gRailHandle, aCcaMode);
++    OT_UNUSED_VARIABLE(aCcaMode);
++    return SL_RAIL_STATUS_NO_ERROR;
+ }
+ 
+ sl_rail_status_t sli_ot_radio_interface_set_cca_mode(uint8_t aCcaMode)
+@@ -581,17 +609,29 @@
+ // RAIL IEEE 802.15.4 operations
+ sl_rail_status_t sli_ot_radio_interface_rail_set_pan_id(uint16_t aPanId, uint8_t aPanIndex)
+ {
+-    return sl_rail_ieee802154_set_pan_id(gRailHandle, aPanId, aPanIndex);
++    if (aPanIndex == 0)
++    {
++        gFilterPanId = aPanId;
++    }
++    return SL_RAIL_STATUS_NO_ERROR;
+ }
+ 
+ sl_rail_status_t sli_ot_radio_interface_rail_set_long_address(const uint8_t *aAddress, uint8_t aPanIndex)
+ {
+-    return sl_rail_ieee802154_set_long_address(gRailHandle, aAddress, aPanIndex);
++    if (aPanIndex == 0)
++    {
++        memcpy(gFilterExtAddress, aAddress, sizeof(gFilterExtAddress));
++    }
++    return SL_RAIL_STATUS_NO_ERROR;
+ }
+ 
+ sl_rail_status_t sli_ot_radio_interface_rail_set_short_address(uint16_t aAddress, uint8_t aPanIndex)
+ {
+-    return sl_rail_ieee802154_set_short_address(gRailHandle, aAddress, aPanIndex);
++    if (aPanIndex == 0)
++    {
++        gFilterShortAddress = aAddress;
++    }
++    return SL_RAIL_STATUS_NO_ERROR;
+ }
+ 
+ #if SL_OPENTHREAD_RADIO_ALT_SHORT_ADDR_ENABLE
+@@ -623,14 +663,16 @@
+ 
+     // Both pan_id[1] and short_addr[1] must be set for RAIL's compound filter
+     // to accept and auto-ACK incoming frames on the alternate address.
+-    OT_ASSERT(sl_rail_ieee802154_set_pan_id(gRailHandle, aPanId, 1U) == SL_RAIL_STATUS_NO_ERROR);
+-    return sl_rail_ieee802154_set_short_address(gRailHandle, aAddress, 1U);
++    // The software filter has no alternate address
++    OT_UNUSED_VARIABLE(aPanId);
++    return SL_RAIL_STATUS_NO_ERROR;
+ }
+ #endif // SL_OPENTHREAD_RADIO_ALT_SHORT_ADDR_ENABLE
+ 
+ sl_rail_status_t sli_ot_radio_interface_rail_set_promiscuous_mode(bool aEnable)
+ {
+-    return sl_rail_ieee802154_set_promiscuous_mode(gRailHandle, aEnable);
++    OT_UNUSED_VARIABLE(aEnable);
++    return SL_RAIL_STATUS_NO_ERROR;
+ }
+ 
+ // RAIL packet operations
+diff --git a/thread/platform-abstraction/efr32/radio.cpp b/thread/platform-abstraction/efr32/radio.cpp
+--- a/thread/platform-abstraction/efr32/radio.cpp
++++ b/thread/platform-abstraction/efr32/radio.cpp
+@@ -864,9 +864,80 @@
+ }
+ #endif // SL_CATALOG_RAIL_UTIL_IEEE802154_STACK_EVENT_PRESENT
+ 
++// Filter the newest frame by destination and prepare or cancel its immediate ACK.
++// Enhanced ACKs and source address matching are not supported.
++// Returns true if the frame is for this device.
++SL_CODE_CLASSIFY(SL_CODE_COMPONENT_OT_PLATFORM_ABSTRACTION, SL_CODE_CLASS_TIME_CRITICAL)
++static bool filterAndAckFrame(sl_rail_handle_t aRailHandle)
++{
++    // PHR, FCF, DSN, destination PAN ID, longest destination address
++    uint8_t                  buf[PHY_HEADER_SIZE + 2 + 1 + 2 + 8] = {};
++    const uint8_t           *mhr                                  = buf + PHY_HEADER_SIZE;
++    sl_rail_rx_packet_info_t info;
++    bool                     accept = false;
++    bool                     ack    = false;
++
++    otEXPECT(sl_rail_get_rx_packet_info(aRailHandle, SL_RAIL_RX_PACKET_HANDLE_NEWEST, &info)
++             != SL_RAIL_RX_PACKET_HANDLE_INVALID);
++    otEXPECT(info.packet_status == SL_RAIL_RX_PACKET_READY_SUCCESS);
++
++    for (uint16_t i = 0; i < sizeof(buf) && i < info.packet_bytes; i++)
++    {
++        buf[i] = (i < info.first_portion_bytes) ? info.p_first_portion_data[i]
++                                                : info.p_last_portion_data[i - info.first_portion_bytes];
++    }
++
++    {
++        const uint8_t  type      = mhr[0] & IEEE802154_FRAME_TYPE_MASK;
++        const uint8_t  dstMode   = (mhr[1] >> 2) & 0x3;
++        const uint16_t dstPan    = (uint16_t)(mhr[3] | (mhr[4] << 8));
++        const uint16_t dstShort  = (uint16_t)(mhr[5] | (mhr[6] << 8));
++        const bool     panMatch  = (dstPan == 0xFFFFU) || (dstPan == gFilterPanId);
++        const bool     broadcast = (dstMode == 2) && (dstShort == 0xFFFFU);
++        const bool     unicast   = ((dstMode == 2) && !broadcast && (dstShort == gFilterShortAddress))
++                             || ((dstMode == 3) && (memcmp(&mhr[5], gFilterExtAddress, 8) == 0));
++
++        if (type == IEEE802154_FRAME_TYPE_ACK)
++        {
++            accept = true;
++        }
++        else if (dstMode == 0)
++        {
++            accept = (type == IEEE802154_FRAME_TYPE_BEACON);
++        }
++        else
++        {
++            accept = panMatch && (broadcast || unicast);
++            ack    = panMatch && unicast && (mhr[0] & IEEE802154_FRAME_FLAG_ACK_REQUIRED);
++        }
++
++        if (ack)
++        {
++            // Set frame pending for MAC commands, so the sender keeps listening after a data poll
++            const uint8_t fcf = IEEE802154_FRAME_TYPE_ACK
++                                | (type == IEEE802154_FRAME_TYPE_COMMAND ? IEEE802154_FRAME_FLAG_FRAME_PENDING : 0);
++            const uint8_t ackFrame[] = {PHR_FCS16_WHITENED, PHR_LENGTH_BYTE(IMMEDIATE_ACK_LENGTH), fcf, 0, mhr[2]};
++
++            ack = (sl_rail_write_auto_ack_fifo(aRailHandle, ackFrame, sizeof(ackFrame)) == SL_RAIL_STATUS_NO_ERROR);
++        }
++    }
++
++exit:
++    if (!ack)
++    {
++        sl_rail_cancel_auto_ack(aRailHandle);
++    }
++    return accept;
++}
++
+ SL_CODE_CLASSIFY(SL_CODE_COMPONENT_OT_PLATFORM_ABSTRACTION, SL_CODE_CLASS_TIME_CRITICAL)
+ void sli_ot_radio_events_process_callback(sl_rail_handle_t aRailHandle, sl_rail_events_t aEvents)
+ {
++    if ((aEvents & SL_RAIL_EVENT_RX_PACKET_RECEIVED) && !filterAndAckFrame(aRailHandle))
++    {
++        aEvents &= ~SL_RAIL_EVENT_RX_PACKET_RECEIVED;
++    }
++
+     // Process RX sync detection events first
+ #ifdef SL_CATALOG_RAIL_UTIL_IEEE802154_STACK_EVENT_PRESENT
+     if (aEvents & (SL_RAIL_EVENT_RX_SYNC_0_DETECT | SL_RAIL_EVENT_RX_SYNC_1_DETECT))
+@@ -1991,7 +2062,8 @@
+ 
+     frameLength = (uint8_t)sCurrentTxPacket->frame.mLength;
+ 
+-    sli_ot_radio_interface_rail_write_tx_fifo(&frameLength, sizeof frameLength, true);
++    const uint8_t phr[PHY_HEADER_SIZE] = {PHR_FCS16_WHITENED, PHR_LENGTH_BYTE(frameLength)};
++    sli_ot_radio_interface_rail_write_tx_fifo(phr, sizeof phr, true);
+     sli_ot_radio_interface_rail_write_tx_fifo(sCurrentTxPacket->frame.mPsdu, frameLength - 2, false);
+ 
+     sl_rail_scheduler_info_t txSchedulerInfo = {
